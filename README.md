@@ -179,7 +179,12 @@ npm run build:pages          # out/ に静的サイトを生成（basePath=/<リ
 npx serve out                # ローカル確認（basePath を外したい場合は NEXT_PUBLIC_BASE_PATH="" を指定）
 ```
 
-**GitHub Actions で自動デプロイ**：`.github/workflows/pages.yml` が `main` への push で実行されます。リポジトリの **Settings → Pages → Build and deployment → Source** を **GitHub Actions** に設定するだけで公開されます（`https://<ユーザー名>.github.io/paper_podcast/`）。
+**GitHub Actions で自動デプロイ**：`.github/workflows/pages.yml` が `main` への push で実行されます。
+
+1. リポジトリの **Settings → Pages → Build and deployment → Source** を **GitHub Actions** に設定
+2. Actions の「Deploy to GitHub Pages」を実行（自動実行が `Configure Pages` で失敗していたら、成功済みビルドの **Re-run jobs** または `main` へ push）
+
+公開 URL は `https://<ユーザー名>.github.io/paper_podcast/` です。
 
 > **⚠ キーの扱い（秘密情報は一切含まれません）**
 > - API キーは **ユーザーがブラウザの設定画面で入力する BYOK 方式**で、リポジトリ・静的ファイル・Actions のログのどこにも保存されません（`NEXT_PUBLIC_*` の秘密値も不要）。
@@ -219,6 +224,7 @@ npx vercel
 | 「テキストをほとんど抽出できませんでした」 | スキャン画像のみの PDF です。テキスト埋め込みのある PDF を利用してください |
 | PDF 読み込み時にエラー | ファイル名・拡張子が `.pdf` か、サイズ 60MB 以下・400 ページ以下かを確認してください |
 | 台本生成で認証エラー | 設定画面の API キーとプロバイダーを確認し、「接続をテスト」で疎通確認してください |
+| 台本生成が非常に遅い・止まって見える | 生成中は受信した文字数と経過時間が進捗カードに表示されます。応答が75秒間無い場合は自動的にタイムアウトします。モデル名（例: `gemini-4-hydrogen`）が利用可能か、無料枠のレート制限に達していないかを確認してください |
 | 502 / 接続できません | ブラウザからプロバイダーへ直接接続できない場合（社内ネットワーク等の制限）、またはサーバー側のフォールバックも失敗した場合に表示されます。ネットワークと API キーを確認してください |
 | カスタムURLで CORS エラー | ブラウザから直接呼べない場合は自動的にサーバー経由へ切り替わります。サーバーから外部へ到達できる環境で利用してください |
 | 音声合成でエラー | モデル名が TTS 対応か確認してください（例: Gemini は `gemini-3.8-flash-tts`、OpenAI は `gpt-4o-mini-tts` / `tts-1`） |

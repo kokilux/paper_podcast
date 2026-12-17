@@ -99,6 +99,10 @@ describe('requestScript (browser-direct)', () => {
     expect(calls[0].headers.authorization).toBe('Bearer test-key-123');
     expect(calls[0].url).not.toContain('test-key-123');
     expect(calls[0].body.response_format).toEqual({ type: 'json_object' });
+    expect(calls[0].body.stream).toBe(true);
+    // Gemini 4 の thinking 既定 high を low に抑える
+    expect(calls[0].body.reasoning_effort).toBe('low');
+    expect(calls[0].body.max_tokens).toBeGreaterThan(1000);
     expect(result.script.turns).toHaveLength(2);
     expect(result.script.turns[0].speaker).toBe('host');
     expect(result.model).toBe('gemini-4-hydrogen');
@@ -284,5 +288,102 @@ describe('requestSpeech (browser-direct)', () => {
         voiceExpert: 'Puck',
       }),
     ).rejects.toBeInstanceOf(ApiClientError);
+  });
+});
+
+describe('requestScript streaming & resilience', () => {
+  function sseResponse(chunks: string[]) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const piece of chunks) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: piece } }] })}\n\n`));
+        }
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        controller.close();
+      },
+    });
+    return new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+  }
+
+  it('requests stream:true and reports cumulative chars via onDelta', async () => {
+    const calls: Call[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        calls.push(recordCall(url, init));
+        // JSON を3分割してストリーミング
+        const parts = [SCRIPT_JSON.slice(0, 40), SCRIPT_JSON.slice(40, 90), SCRIPT_JSON.slice(90)];
+        return sseResponse(parts);
+      }),
+    );
+
+    const deltas: number[] = [];
+    const result = await requestScript(baseScriptParams, undefined, { onDelta: (n) => deltas.push(n) });
+
+    expect(calls[0].body.stream).toBe(true);
+    expect(deltas.length).toBeGreaterThanOrEqual(3);
+    expect(deltas.at(-1)).toBe(SCRIPT_JSON.length);
+    expect(result.script.turns.length).toBe(2);
+    expect(deltas.every((n, i) => i === 0 || n > deltas[i - 1])).toBe(true);
+  });
+
+  it('rejects with a timeout ApiClientError when the provider never responds', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        // 何も返さないまま待ち続ける（idle timeout で abort されるまで）
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError')),
+          );
+        });
+      }),
+    );
+
+    const started = Date.now();
+    await expect(
+      requestScript(baseScriptParams, undefined, { idleTimeoutMs: 120 }),
+    ).rejects.toMatchObject({ status: 504, code: 'timeout' });
+    // すぐに打ち切られていること（無限待ちしない）
+    expect(Date.now() - started).toBeLessThan(3000);
+  }, 10_000);
+
+  it('propagates user abort without converting it to a timeout error', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError')),
+          );
+        });
+      }),
+    );
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 20);
+    await expect(
+      requestScript(baseScriptParams, controller.signal, { idleTimeoutMs: 5000 }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('maps a 400 response_format error to one non-stream retry', async () => {
+    const calls: Call[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        calls.push(recordCall(url, init));
+        if (calls.length === 1) {
+          return new Response(JSON.stringify({ error: { message: 'response_format is not supported' } }), { status: 400 });
+        }
+        return chatCompletionResponse();
+      }),
+    );
+
+    const result = await requestScript(baseScriptParams);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].body.response_format).toBeUndefined();
+    expect(calls[1].body.stream).toBeUndefined();
+    expect(result.script.turns).toHaveLength(2);
   });
 });

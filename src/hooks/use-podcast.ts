@@ -23,6 +23,10 @@ export interface GenerationProgress {
   message: string;
   /** 0..1 */
   ratio: number;
+  /** この工程が始まってからの経過秒数（UIの経過時間表示用） */
+  elapsedSec?: number;
+  /** ストリーミング受信した文字数（台本生成時） */
+  streamChars?: number;
 }
 
 export interface UsePodcast {
@@ -62,6 +66,7 @@ export function usePodcast(): UsePodcast {
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [episode, setEpisode] = useState<Episode | null>(null);
   const [progress, setProgress] = useState<GenerationProgress>(IDLE_PROGRESS);
+  const stageStartedAtRef = useRef<number>(0);
   const [error, setError] = useState<string | null>(null);
   const [paperText, setPaperText] = useState('');
   const [paperMeta, setPaperMeta] = useState<PaperMeta | null>(null);
@@ -210,6 +215,15 @@ export function usePodcast(): UsePodcast {
                 length: current.length,
               },
               controller.signal,
+              {
+                onDelta: (chars) => {
+                  setProgress({
+                    stage: 'script',
+                    message: `AIが台本を受信しています…（${chars.toLocaleString()}文字）`,
+                    ratio: Math.min(0.45, 0.15 + (chars / 8000) * 0.3),
+                  });
+                },
+              },
             );
             script = result.script;
             mode = 'ai';
@@ -339,6 +353,19 @@ export function usePodcast(): UsePodcast {
 
   const busy = progress.stage === 'script' || progress.stage === 'speech' || progress.stage === 'extracting' || progress.stage === 'saving';
 
+  // 経過時間を1秒ごとに更新（busy の間だけ）
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    if (!busy) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setElapsedSec(0);
+    const timer = setInterval(() => setElapsedSec(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [busy]);
+
   return {
     settings,
     updateSettings,
@@ -347,7 +374,7 @@ export function usePodcast(): UsePodcast {
     episode,
     selectEpisode,
     removeEpisode,
-    progress,
+    progress: busy ? { ...progress, elapsedSec } : progress,
     error,
     setError,
     busy,
