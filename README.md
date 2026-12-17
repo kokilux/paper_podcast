@@ -179,7 +179,12 @@ npm run build:pages          # out/ に静的サイトを生成（basePath=/<リ
 npx serve out                # ローカル確認（basePath を外したい場合は NEXT_PUBLIC_BASE_PATH="" を指定）
 ```
 
-**GitHub Actions で自動デプロイ**：`.github/workflows/pages.yml` が `main` への push で実行されます。リポジトリの **Settings → Pages → Build and deployment → Source** を **GitHub Actions** に設定するだけで公開されます（`https://<ユーザー名>.github.io/paper_podcast/`）。
+**GitHub Actions で自動デプロイ**：`.github/workflows/pages.yml` が `main` への push で実行されます。
+
+1. リポジトリの **Settings → Pages → Build and deployment → Source** を **GitHub Actions** に設定
+2. Actions の「Deploy to GitHub Pages」を実行（自動実行が `Configure Pages` で失敗していたら、成功済みビルドの **Re-run jobs** または `main` へ push）
+
+公開 URL は `https://<ユーザー名>.github.io/paper_podcast/` です。
 
 > **⚠ キーの扱い（秘密情報は一切含まれません）**
 > - API キーは **ユーザーがブラウザの設定画面で入力する BYOK 方式**で、リポジトリ・静的ファイル・Actions のログのどこにも保存されません（`NEXT_PUBLIC_*` の秘密値も不要）。
