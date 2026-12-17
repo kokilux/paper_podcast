@@ -11,7 +11,7 @@ import { PaperInput } from '@/components/paper-input';
 import { ScriptView } from '@/components/script-view';
 import { SettingsPanel } from '@/components/settings-panel';
 import { usePodcast } from '@/hooks/use-podcast';
-import { PROVIDER_PRESETS, hasUsableApiKey } from '@/lib/defaults';
+import { hasUsableApiKey } from '@/lib/defaults';
 
 export default function HomePage() {
   const podcast = usePodcast();
