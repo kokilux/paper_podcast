@@ -40,6 +40,32 @@ export function ttsEndpointFor(provider: DirectTtsProvider, model: string, baseU
 
 const CONCURRENCY = 3;
 
+const TTS_TIMEOUT_MS = 90_000;
+
+/** ユーザー中断 (signal) と1リクエストのタイムアウトを合成した AbortSignal を作る。 */
+function withTimeout(parent: AbortSignal | undefined, ms: number): { signal: AbortSignal; didTimeout: () => boolean; cleanup: () => void } {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, ms);
+  const onParent = () => controller.abort();
+  if (parent) {
+    if (parent.aborted) controller.abort();
+    else parent.addEventListener('abort', onParent, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (parent) parent.removeEventListener('abort', onParent);
+    },
+  };
+}
+
+
 export async function requestSpeechDirect(params: DirectTtsParams): Promise<{ clips: DirectTtsClip[]; model: string }> {
   if (params.segments.length === 0) {
     throw new ApiClientError('読み上げるセグメントがありません。', 400, 'empty_segments');
@@ -118,20 +144,25 @@ async function synthesizeGeminiDirect(segment: SpeechSegment, params: DirectTtsP
     },
   };
 
+  const guard = withTimeout(params.signal, TTS_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal: params.signal,
+      signal: guard.signal,
     });
   } catch (error) {
+    guard.cleanup();
+    if (guard.didTimeout()) {
+      throw new ApiClientError('音声合成APIから応答がありませんでした（タイムアウト）。', 504, 'timeout');
+    }
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new ApiClientError('ブラウザから音声合成APIに接続できませんでした（ネットワークまたはCORSの制限）。', 0, 'direct_network_error');
   }
-
-  const rawText = await response.text();
+  const rawText = await response.text().catch(() => '');
+  guard.cleanup();
   let payload: any = null;
   try {
     payload = JSON.parse(rawText);
@@ -174,18 +205,24 @@ async function synthesizeOpenAiDirect(segment: SpeechSegment, params: DirectTtsP
     body.instructions = params.instructions.trim();
   }
 
+  const guard = withTimeout(params.signal, TTS_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetch(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal: params.signal,
+      signal: guard.signal,
     });
   } catch (error) {
+    guard.cleanup();
+    if (guard.didTimeout()) {
+      throw new ApiClientError('音声合成APIから応答がありませんでした（タイムアウト）。', 504, 'timeout');
+    }
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new ApiClientError('ブラウザから音声合成APIに接続できませんでした（ネットワークまたはCORSの制限）。', 0, 'direct_network_error');
   }
+  guard.cleanup();
 
   if (!response.ok) {
     const rawText = await response.text();

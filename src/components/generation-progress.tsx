@@ -20,6 +20,14 @@ export function GenerationProgressView({ progress, busy }: GenerationProgressPro
 
   const percent = Math.round(Math.max(0, Math.min(1, progress.ratio)) * 100);
   const currentIndex = STEPS.findIndex((s) => s.stage === progress.stage);
+  const elapsed = progress.elapsedSec ?? 0;
+  const elapsedLabel = elapsed >= 60 ? `${Math.floor(elapsed / 60)}分${String(elapsed % 60).padStart(2, '0')}秒` : `${elapsed}秒`;
+  const slowHint =
+    busy && progress.stage === 'script' && !progress.streamChars && elapsed >= 20
+      ? 'AIの応答を待っています。75秒間応答が無い場合は自動的に打ち切ります。'
+      : busy && progress.stage === 'script' && progress.streamChars && elapsed >= 45
+        ? '生成が長引いています。受信中の文字数が増えていれば進行中です。'
+        : null;
 
   return (
     <section className="card p-5 sm:p-6 fade-up" aria-live="polite" aria-label="生成の進捗">
@@ -32,7 +40,10 @@ export function GenerationProgressView({ progress, busy }: GenerationProgressPro
           )}
           <p className="text-sm sm:text-base font-semibold truncate">{progress.message || '処理しています…'}</p>
         </div>
-        <span className="text-xs font-mono text-ink-soft">{percent}%</span>
+        <span className="shrink-0 text-right">
+          <span className="block text-xs font-mono text-ink-soft">{percent}%</span>
+          {busy ? <span className="block text-[11px] font-mono text-ink-soft">経過 {elapsedLabel}</span> : null}
+        </span>
       </div>
 
       <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-surface-muted">
@@ -41,6 +52,12 @@ export function GenerationProgressView({ progress, busy }: GenerationProgressPro
           style={{ width: `${percent}%` }}
         />
       </div>
+
+      {slowHint ? (
+        <p className="mt-2.5 text-xs text-ink-soft leading-relaxed" role="status">
+          {slowHint}
+        </p>
+      ) : null}
 
       <ol className="mt-4 flex items-center justify-between text-xs">
         {STEPS.map((step, index) => {

@@ -55,6 +55,13 @@ export interface GenerateScriptParams {
   length: ScriptLength;
 }
 
+export interface ScriptStreamOptions {
+  /** ストリーミングで受信した累積文字数（進捗表示用） */
+  onDelta?: (chars: number) => void;
+  /** 応答がこれだけ無ければ打ち切る（ミリ秒）。既定 75000 */
+  idleTimeoutMs?: number;
+}
+
 function looksLikeCorsFailure(error: unknown): boolean {
   if (error instanceof ApiClientError) return error.code === 'direct_network_error';
   // ブラウザの fetch は CORS 失敗を TypeError として投げる
@@ -64,10 +71,16 @@ function looksLikeCorsFailure(error: unknown): boolean {
 export async function requestScript(
   params: GenerateScriptParams,
   signal?: AbortSignal,
+  options: ScriptStreamOptions = {},
 ): Promise<{ script: PodcastScript; model: string }> {
   let directError: unknown = null;
   try {
-    const result = await requestScriptDirect({ ...params, signal });
+    const result = await requestScriptDirect({
+      ...params,
+      signal,
+      onDelta: options.onDelta,
+      idleTimeoutMs: options.idleTimeoutMs,
+    });
     return { script: result.script, model: result.model };
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;

@@ -1,5 +1,6 @@
 import type { LlmProvider, PaperMeta, ScriptLength, ScriptStyle } from '../types';
 import { buildSystemPrompt, buildUserPrompt } from '../shared/prompts';
+import { LENGTH_TARGET_CHARS } from '../defaults';
 
 export interface LlmCallInput {
   provider: LlmProvider;
@@ -12,6 +13,8 @@ export interface LlmCallInput {
   length: ScriptLength;
   /** response_format を付けずに呼ぶ（非対応ゲートウェイ向けの再試行用） */
   jsonMode?: boolean;
+  /** reasoning_effort を付けずに呼ぶ（未対応モデル向けの再試行用） */
+  noReasoningEffort?: boolean;
 }
 
 export interface LlmCallResult {
@@ -60,9 +63,14 @@ export async function callChatCompletion(input: LlmCallInput): Promise<LlmCallRe
       { role: 'user', content: buildUserPrompt(input) },
     ],
     temperature: 0.6,
+    max_tokens: Math.min(12000, Math.round(LENGTH_TARGET_CHARS[input.length] * 2.2) + 600),
   };
   if (input.jsonMode !== false) {
     body.response_format = { type: 'json_object' };
+  }
+  // Gemini 4 系の thinking 既定値は high で応答が遅くなるため low に抑える
+  if (input.provider === 'gemini' && !input.noReasoningEffort) {
+    body.reasoning_effort = 'low';
   }
 
   let response: Response;
@@ -94,6 +102,13 @@ export async function callChatCompletion(input: LlmCallInput): Promise<LlmCallRe
       /response_format|json_object|json mode/i.test(rawText)
     ) {
       return callChatCompletion({ ...input, jsonMode: false });
+    }
+    if (
+      !input.noReasoningEffort &&
+      response.status === 400 &&
+      /reasoning_effort|thinking/i.test(rawText)
+    ) {
+      return callChatCompletion({ ...input, noReasoningEffort: true });
     }
     const detail = describeProviderError(payload) || rawText.slice(0, 300);
     throw mapHttpError(response.status, detail);
