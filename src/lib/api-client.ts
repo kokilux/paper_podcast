@@ -4,6 +4,7 @@ import type { ApiErrorBody, PodcastScript, ScriptLength, ScriptStyle, ScriptTurn
 import { cleanForSpeech, splitForSpeech } from './text';
 import { base64ToBytes, concatWavClips, encodeWav, guessAudioMime, isWav, wavDurationSec } from './audio';
 import { ApiClientError } from './errors';
+import { IS_STATIC_EXPORT } from './base-path';
 import { requestScriptDirect } from './llm-direct';
 import { requestSpeechDirect } from './tts-direct';
 
@@ -72,6 +73,11 @@ export async function requestScript(
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     if (!looksLikeCorsFailure(error)) throw error;
     directError = error;
+  }
+
+  // 静的エクスポート（GitHub Pages）にはサーバーAPIが無いので直接呼び出しのみ
+  if (IS_STATIC_EXPORT) {
+    throw directError ?? new ApiClientError('ブラウザからAIプロバイダーに接続できませんでした。', 0, 'direct_network_error');
   }
 
   // フォールバック: サーバー経由
@@ -226,6 +232,11 @@ export async function requestSpeech(params: GenerateSpeechParams): Promise<Gener
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     if (!looksLikeCorsFailure(error)) throw error;
     directError = error;
+  }
+
+  // 静的エクスポート（GitHub Pages）にはサーバーAPIが無いので直接呼び出しのみ
+  if (IS_STATIC_EXPORT) {
+    throw directError ?? new ApiClientError('ブラウザから音声合成APIに接続できませんでした。', 0, 'direct_network_error');
   }
 
   try {

@@ -8,6 +8,8 @@
  * /public/pdfjs/ 配下（postinstall で配置）から読み込む。
  */
 
+import { withBasePath } from './base-path';
+
 export interface ExtractedPdf {
   /** 抽出した全ページのテキスト（正規化済み） */
   text: string;
@@ -44,9 +46,9 @@ export async function extractPdfText(
 
   const data = new Uint8Array(await file.arrayBuffer());
   return extractPdfBytes(data, {
-    assetBase: '/pdfjs',
+    assetBase: withBasePath('/pdfjs'),
     onProgress,
-    workerSrc: '/pdfjs/pdf.worker.min.mjs',
+    workerSrc: withBasePath('/pdfjs/pdf.worker.min.mjs'),
   });
 }
 

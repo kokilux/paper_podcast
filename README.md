@@ -54,12 +54,12 @@ npm run dev        # http://localhost:3000
 ブラウザ（Next.js クライアント）
  ├─ PDF 抽出：pdfjs-dist（ワーカー + 日本語 cMap + 標準フォント + wasm）
  │    └─ 論文テキストを抽出・正規化（サーバーへは送らない）
- ├─ 設定：localStorage
+ ├─ 設定：localStorage（APIキーはブラウザにのみ保存）
  ├─ 履歴・音声：IndexedDB（idb）
  ├─ 再生：生成した WAV を <audio> で再生 / 簡易モードは Web Speech API
  ├─ fetch（1st: プロバイダーへ直接 / 2nd: 自前サーバーへフォールバック）
  │    ├─ 直接: Gemini / OpenAI の LLM・TTS エンドポイント（キーはヘッダで送信）
- │    └─ 予備: POST /api/script ・ POST /api/speech（CORS/ネットワーク失敗時のみ）
+ │    └─ 予備: POST /api/script ・ POST /api/speech（CORS/ネットワーク失敗時のみ。GitHub Pages の静的版では無効）
  │         └─ LLM（Gemini / OpenAI / OpenAI互換）→ JSON 台本
  │            TTS（Gemini TTS / OpenAI Speech）→ WAV
 
@@ -119,10 +119,11 @@ src/
 ├─ app/
 │  ├─ page.tsx                # メイン画面
 │  ├─ layout.tsx / globals.css
-│  └─ api/
-│     ├─ script/route.ts      # 台本生成 API
-│     ├─ speech/route.ts      # 音声合成 API
-│     └─ health/route.ts
+│  └─ api/                    # ビルド時に src/api-routes/ から生成（.gitignore 済み）
+├─ api-routes/                # Route Handler の原本（サーバービルド時のみ有効）
+│  ├─ script/route.ts         # 台本生成 API
+│  ├─ speech/route.ts         # 音声合成 API
+│  └─ health/route.ts
 ├─ components/                # UI コンポーネント（入力・設定・プレイヤー・履歴など）
 ├─ hooks/use-podcast.ts       # 画面の状態遷移・生成フロー
 └─ lib/
@@ -134,10 +135,14 @@ src/
    ├─ errors.ts               # ApiClientError
    ├─ shared/                 # クライアント・サーバー共通のプロンプト/スキーマ
    ├─ demo-script.ts / sample.ts # キー不要の簡易台本・サンプル論文
-   ├─ api-client.ts           # API 呼び出し・音声結合
+   ├─ api-client.ts           # API 呼び出し（直呼び→サーバーfallback）・音声結合
+   ├─ base-path.ts / url.ts   # GitHub Pages のサブパス対応
    ├─ storage.ts              # localStorage / IndexedDB
-   └─ server/                 # prompts / llm / tts / schema
+   └─ server/                 # llm / tts（サーバー用フォールバック実装）
 scripts/copy-pdf-worker.mjs   # pdfjs アセットを public/pdfjs/ へ配置
+scripts/select-routes.mjs     # ビルド方式に応じ API ルートを出し分け
+scripts/build-pages.mjs       # GitHub Pages 向け静的エクスポート
+.github/workflows/pages.yml   # GitHub Pages 自動デプロイ
 ```
 
 ---
@@ -145,8 +150,9 @@ scripts/copy-pdf-worker.mjs   # pdfjs アセットを public/pdfjs/ へ配置
 ## 5. 開発コマンド
 
 ```bash
-npm run dev        # 開発サーバー（0.0.0.0:3000）
-npm run build      # 本番ビルド
+npm run dev        # 開発サーバー（APIルートを有効化して起動）
+npm run build      # 本番ビルド（サーバーあり）
+npm run build:pages # GitHub Pages 向け静的エクスポート（out/）
 npm run start      # 本番サーバー
 npm run typecheck  # 型チェック
 npm test           # 単体テスト（Vitest）
@@ -164,7 +170,27 @@ npm test           # 単体テスト（Vitest）
 
 ## 6. デプロイ
 
-Vercel へそのままデプロイできます（環境変数は不要）。
+### 6-1. GitHub Pages（静的サイト・サーバー不要）
+
+このアプリは **静的サイトとして GitHub Pages に公開できます**。サーバーを持たないため、PDF の解析・台本生成・音声合成はすべてブラウザ内で完結します。
+
+```bash
+npm run build:pages          # out/ に静的サイトを生成（basePath=/<リポジトリ名>）
+npx serve out                # ローカル確認（basePath を外したい場合は NEXT_PUBLIC_BASE_PATH="" を指定）
+```
+
+**GitHub Actions で自動デプロイ**：`.github/workflows/pages.yml` が `main` への push で実行されます。リポジトリの **Settings → Pages → Build and deployment → Source** を **GitHub Actions** に設定するだけで公開されます（`https://<ユーザー名>.github.io/paper_podcast/`）。
+
+> **⚠ キーの扱い（秘密情報は一切含まれません）**
+> - API キーは **ユーザーがブラウザの設定画面で入力する BYOK 方式**で、リポジトリ・静的ファイル・Actions のログのどこにも保存されません（`NEXT_PUBLIC_*` の秘密値も不要）。
+> - キーは `localStorage`（ユーザーのブラウザ内）にのみ保存され、生成時に選択したプロバイダーへ HTTPS で直接送信されます。URL クエリには載せず、`Authorization` / `x-goog-api-key` ヘッダで送ります。
+> - 静的ホスティングではサーバー側フォールバックは無効になり、ブラウザ直呼び出しのみで動作します。
+> - 公開サイトを利用する第三者のキーが管理者（あなた）に送られることもありません。
+> - `npm run build:pages` の成果物にも、`grep -rE "AIza|sk-" out/` でキーが含まれないことを確認できます。
+
+### 6-2. Vercel（サーバーあり）
+
+Vercel へそのままデプロイできます（環境変数は不要）。サーバー側フォールバック（`/api/script`・`/api/speech`）が有効になります。
 
 ```bash
 npx vercel

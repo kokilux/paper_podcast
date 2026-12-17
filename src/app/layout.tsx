@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
+import { EntryRedirect } from '@/components/entry-redirect';
 
 export const metadata: Metadata = {
   title: 'PaperCast — 論文を日本語ポッドキャストに',
@@ -17,7 +18,10 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="ja">
-      <body className="antialiased">{children}</body>
+      <body className="antialiased">
+        <EntryRedirect />
+        {children}
+      </body>
     </html>
   );
 }

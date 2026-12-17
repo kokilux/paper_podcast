@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { AppSettings, LlmProvider } from '@/lib/types';
 import { PROVIDER_PRESETS, applyProviderPreset, hasUsableApiKey } from '@/lib/defaults';
 import { ApiClientError, requestScript } from '@/lib/api-client';
+import { IS_STATIC_EXPORT } from '@/lib/base-path';
 import { SAMPLE_PAPER_META, SAMPLE_PAPER_TEXT } from '@/lib/sample';
 import { Icon } from './icons';
 
@@ -213,6 +214,11 @@ export function SettingsPanel({ settings, onChange, onReset, onClose }: Settings
           <div className="rounded-xl bg-surface-muted/70 px-3.5 py-3 text-xs text-ink-soft leading-relaxed">
             <p className="font-semibold text-foreground mb-1">使われ方</p>
             <p>台本生成はプロバイダーに応じて {isCustom ? 'カスタムのチャットAPI' : preset.label} を利用します。音声合成は {preset.ttsProvider === 'gemini' ? 'Gemini TTS' : 'OpenAI Speech'} を利用します。キーが未設定のときは簡易モードで動作します。</p>
+            {IS_STATIC_EXPORT ? (
+              <p className="mt-1.5">
+                このアプリは静的サイト（GitHub Pages）として配信されており、サーバーを持ちません。PDFの解析・台本生成・音声合成はすべてブラウザ内で完結し、キーは選択したAIプロバイダーにのみ直接送信されます。リポジトリや配信ファイルにキーは一切含まれません。
+              </p>
+            ) : null}
           </div>
 
           <div>
