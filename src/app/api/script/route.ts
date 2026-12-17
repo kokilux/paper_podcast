@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { LLM_PROVIDERS, SCRIPT_LENGTHS, SCRIPT_STYLES } from '@/lib/types';
 import { callChatCompletion, ProviderError } from '@/lib/server/llm';
-import { extractJsonObject } from '@/lib/server/prompts';
-import { normalizeScript } from '@/lib/server/schema';
+import { extractJsonObject } from '@/lib/shared/prompts';
+import { normalizeScript } from '@/lib/shared/schema';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;

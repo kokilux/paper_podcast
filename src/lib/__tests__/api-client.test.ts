@@ -6,121 +6,271 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function wavB64(seconds = 0.2): string {
-  const wav = encodeWav(makeSilence(seconds, 24000, 1), 24000, 1, 16);
-  return Buffer.from(wav).toString('base64');
+function wavBytes(seconds = 0.2): Uint8Array {
+  return encodeWav(makeSilence(seconds, 24000, 1), 24000, 1, 16);
 }
 
-describe('requestScript', () => {
-  it('returns the script and model', async () => {
+function wavB64(seconds = 0.2): string {
+  return Buffer.from(wavBytes(seconds)).toString('base64');
+}
+
+interface Call {
+  url: string;
+  headers: Record<string, string>;
+  body: any;
+}
+
+function recordCall(url: string, init?: RequestInit): Call {
+  const headers: Record<string, string> = {};
+  new Headers(init?.headers).forEach((value, key) => {
+    headers[key.toLowerCase()] = value;
+  });
+  let body: any = null;
+  try {
+    body = init?.body ? JSON.parse(String(init.body)) : null;
+  } catch {
+    body = init?.body;
+  }
+  return { url, headers, body };
+}
+
+const SCRIPT_JSON = JSON.stringify({
+  title: 'Transformer 入門',
+  summary: '要約',
+  keyPoints: ['要点1'],
+  turns: [
+    { speaker: 'host', text: 'こんにちは' },
+    { speaker: 'expert', text: 'よろしくお願いします' },
+  ],
+});
+
+function chatCompletionResponse(content = SCRIPT_JSON) {
+  return new Response(
+    JSON.stringify({
+      model: 'gemini-4-hydrogen',
+      choices: [{ message: { content } }],
+      usage: { prompt_tokens: 100, completion_tokens: 50 },
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+}
+
+function geminiAudioResponse() {
+  return new Response(
+    JSON.stringify({
+      candidates: [
+        {
+          content: {
+            parts: [{ inlineData: { mimeType: 'audio/wav', data: wavB64(0.2) } }],
+          },
+        },
+      ],
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+}
+
+const baseScriptParams = {
+  text: 'x'.repeat(300),
+  meta: { title: 'Transformer 入門' },
+  provider: 'gemini' as const,
+  apiKey: 'test-key-123',
+  model: 'gemini-4-hydrogen',
+  style: 'solo' as const,
+  length: 'short' as const,
+};
+
+describe('requestScript (browser-direct)', () => {
+  it('calls Gemini directly with x-goog-api-key and normalizes the script', async () => {
+    const calls: Call[] = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ script: { title: 't', turns: [] }, model: 'm' }), { status: 200 }),
-      ),
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        calls.push(recordCall(url, init));
+        return chatCompletionResponse();
+      }),
     );
-    const result = await requestScript({
-      text: 'x',
-      meta: { title: 't' },
-      provider: 'gemini',
-      apiKey: 'k',
-      model: 'm',
-      style: 'solo',
-      length: 'short',
-    });
-    expect(result.model).toBe('m');
+
+    const result = await requestScript(baseScriptParams);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+    expect(calls[0].headers['x-goog-api-key']).toBeUndefined(); // OpenAI互換エンドポイントは Bearer
+    expect(calls[0].headers.authorization).toBe('Bearer test-key-123');
+    expect(calls[0].url).not.toContain('test-key-123');
+    expect(calls[0].body.response_format).toEqual({ type: 'json_object' });
+    expect(result.script.turns).toHaveLength(2);
+    expect(result.script.turns[0].speaker).toBe('host');
+    expect(result.model).toBe('gemini-4-hydrogen');
   });
 
-  it('throws ApiClientError with the server message', async () => {
+  it('calls OpenAI directly for the openai provider', async () => {
+    const calls: Call[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        calls.push(recordCall(url, init));
+        return chatCompletionResponse();
+      }),
+    );
+
+    await requestScript({ ...baseScriptParams, provider: 'openai', model: 'gpt-6.1-terra' });
+    expect(calls[0].url).toBe('https://api.openai.com/v1/chat/completions');
+    expect(calls[0].headers.authorization).toBe('Bearer test-key-123');
+  });
+
+  it('throws ApiClientError with the provider message for HTTP errors', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ error: 'APIキーが拒否されました', code: 'auth_error' }), { status: 401 }),
+        new Response(JSON.stringify({ error: { message: 'API key not valid. Please pass a valid API key.' } }), {
+          status: 401,
+        }),
       ),
     );
-    await expect(
-      requestScript({
-        text: 'x',
-        meta: { title: 't' },
-        provider: 'gemini',
-        apiKey: 'k',
-        model: 'm',
-        style: 'solo',
-        length: 'short',
+    await expect(requestScript(baseScriptParams)).rejects.toMatchObject({
+      status: 401,
+      code: 'auth_error',
+    });
+  });
+
+  it('falls back to /api/script when the direct call fails with a network/CORS error', async () => {
+    const calls: Call[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        calls.push(recordCall(url, init));
+        if (String(url).startsWith('/api/')) {
+          return new Response(
+            JSON.stringify({ script: { title: 't', summary: '', keyPoints: [], turns: [] }, model: 'server-model' }),
+            { status: 200 },
+          );
+        }
+        throw new TypeError('Failed to fetch');
       }),
-    ).rejects.toMatchObject({ status: 401, code: 'auth_error', message: 'APIキーが拒否されました' });
+    );
+
+    const result = await requestScript(baseScriptParams);
+    expect(result.model).toBe('server-model');
+    expect(calls.map((c) => c.url)).toEqual([
+      'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+      '/api/script',
+    ]);
+    // フォールバック時もキーはサーバーへ渡るが、URLには出ない
+    expect(calls[1].body.apiKey).toBe('test-key-123');
+  });
+
+  it('reports the direct network error when both direct and server paths are unreachable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+    await expect(requestScript(baseScriptParams)).rejects.toBeInstanceOf(ApiClientError);
   });
 });
 
-describe('requestSpeech', () => {
-  it('merges server-merged batch WAVs and reports progress', async () => {
-    const calls: { url: string; body: any }[] = [];
+describe('requestSpeech (browser-direct)', () => {
+  it('calls Gemini TTS directly and merges WAV clips with gap silence', async () => {
+    const calls: Call[] = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockImplementation(async (url: string, init: RequestInit) => {
-        calls.push({ url, body: JSON.parse(String(init.body)) });
-        return new Response(
-          JSON.stringify({ merged: true, mime: 'audio/wav', audioBase64: wavB64(0.2) }),
-          { status: 200 },
-        );
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        calls.push(recordCall(url, init));
+        return geminiAudioResponse();
       }),
     );
 
     const progress: [number, number][] = [];
     const result = await requestSpeech({
       turns: [
-        { speaker: 'host', text: 'あ'.repeat(3000) }, // 2 chunks（1800文字で分割）
-        { speaker: 'expert', text: 'い' },
+        { speaker: 'host', text: 'こんにちは' },
+        { speaker: 'expert', text: 'よろしくお願いします' },
       ],
+      provider: 'gemini',
+      apiKey: 'test-key-123',
+      model: 'gemini-3.8-flash-tts',
+      voiceHost: 'Kore',
+      voiceExpert: 'Puck',
+      instructions: '落ち着いた解説',
+      onProgress: (done, total) => progress.push([done, total]),
+    });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent',
+    );
+    expect(calls[0].headers['x-goog-api-key']).toBe('test-key-123');
+    expect(calls[0].url).not.toContain('key=');
+    expect(calls[0].body.generationConfig.responseModalities).toEqual(['AUDIO']);
+    expect(calls[0].body.generationConfig.speechConfig.voiceConfig.voice).toBe('Kore');
+    expect(calls[1].body.generationConfig.speechConfig.voiceConfig.voice).toBe('Puck');
+    expect(calls[0].body.contents[0].parts[0].speech_metadata.style).toBe('落ち着いた解説');
+
+    expect(result.mime).toBe('audio/wav');
+    const info = parseWav(new Uint8Array(await result.blob.arrayBuffer()));
+    expect(info).not.toBeNull();
+    // 0.2s + 0.35s無音 + 0.2s = 0.75s
+    expect(info!.durationSec).toBeGreaterThan(0.7);
+    expect(progress.at(-1)).toEqual([2, 2]);
+  });
+
+  it('calls OpenAI /audio/speech directly and wraps raw PCM as WAV', async () => {
+    const calls: Call[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        calls.push(recordCall(url, init));
+        // WAV ヘッダなしの PCM を返すケース
+        const pcm = makeSilence(0.2, 24000, 1);
+        return new Response(pcm.slice().buffer, { status: 200, headers: { 'Content-Type': 'audio/wav' } });
+      }),
+    );
+
+    const result = await requestSpeech({
+      turns: [{ speaker: 'host', text: 'こんにちは' }],
+      provider: 'openai',
+      apiKey: 'sk-test',
+      model: 'gpt-4o-mini-tts',
+      voiceHost: 'nova',
+      voiceExpert: 'onyx',
+    });
+
+    expect(calls[0].url).toBe('https://api.openai.com/v1/audio/speech');
+    expect(calls[0].headers.authorization).toBe('Bearer sk-test');
+    expect(calls[0].body.voice).toBe('nova');
+    expect(calls[0].body.response_format).toBe('wav');
+    const info = parseWav(new Uint8Array(await result.blob.arrayBuffer()));
+    expect(info).not.toBeNull();
+    expect(info!.durationSec).toBeCloseTo(0.2, 2);
+  });
+
+  it('falls back to /api/speech when the direct call fails with CORS/network error', async () => {
+    const calls: Call[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        calls.push(recordCall(url, init));
+        if (String(url).startsWith('/api/')) {
+          return new Response(JSON.stringify({ merged: true, mime: 'audio/wav', audioBase64: wavB64(0.2) }), {
+            status: 200,
+          });
+        }
+        throw new TypeError('Failed to fetch');
+      }),
+    );
+
+    const result = await requestSpeech({
+      turns: [{ speaker: 'host', text: 'こんにちは' }],
       provider: 'gemini',
       apiKey: 'k',
       model: 'gemini-3.8-flash-tts',
       voiceHost: 'Kore',
       voiceExpert: 'Puck',
-      onProgress: (done, total) => progress.push([done, total]),
     });
 
-    expect(result.mime).toBe('audio/wav');
-    const bytes = new Uint8Array(await result.blob.arrayBuffer());
-    const info = parseWav(bytes);
-    expect(info).not.toBeNull();
-    // 1バッチに3セグメントがまとまる → マージ後の WAV は1クリップ分（0.2s）
-    expect(info!.durationSec).toBeCloseTo(0.2, 2);
-    expect(progress.at(-1)).toEqual([3, 3]);
-    expect(calls[0].body.segments[0].voice).toBe('Kore');
-    expect(calls[0].body.segments.at(-1).voice).toBe('Puck');
-  });
-
-  it('merges non-merged WAV clips on the client', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockImplementation(async () =>
-        new Response(
-          JSON.stringify({
-            merged: false,
-            clips: [
-              { speaker: 'host', text: 'a', audioBase64: wavB64(0.1), mime: 'audio/wav' },
-              { speaker: 'expert', text: 'b', audioBase64: wavB64(0.1), mime: 'audio/wav' },
-            ],
-          }),
-          { status: 200 },
-        ),
-      ),
-    );
-
-    const result = await requestSpeech({
-      turns: [
-        { speaker: 'host', text: 'a' },
-        { speaker: 'expert', text: 'b' },
-      ],
-      provider: 'openai',
-      apiKey: 'k',
-      model: 'gpt-4o-mini-tts',
-      voiceHost: 'nova',
-      voiceExpert: 'onyx',
-    });
+    expect(calls.map((c) => c.url)).toEqual([
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent',
+      '/api/speech',
+    ]);
     const info = parseWav(new Uint8Array(await result.blob.arrayBuffer()));
-    expect(info!.durationSec).toBeGreaterThan(0.5);
+    expect(info!.durationSec).toBeCloseTo(0.2, 2);
   });
 
   it('rejects empty scripts', async () => {

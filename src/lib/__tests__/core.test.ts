@@ -11,8 +11,8 @@ import {
   parseWav,
   wavDurationSec,
 } from '@/lib/audio';
-import { extractJsonObject, truncatePaperText } from '@/lib/server/prompts';
-import { normalizeScript } from '@/lib/server/schema';
+import { extractJsonObject, truncatePaperText } from '@/lib/shared/prompts';
+import { normalizeScript } from '@/lib/shared/schema';
 import { generateDemoScript, splitSentences } from '@/lib/demo-script';
 
 describe('text utilities', () => {

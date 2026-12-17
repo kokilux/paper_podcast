@@ -1,28 +1,22 @@
 'use client';
 
-import type {
-  ApiErrorBody,
-  PodcastScript,
-  ScriptLength,
-  ScriptStyle,
-  ScriptTurn,
-  SpeechResponse,
-  TtsProvider,
-} from './types';
+import type { ApiErrorBody, PodcastScript, ScriptLength, ScriptStyle, ScriptTurn, SpeechResponse, TtsProvider } from './types';
 import { cleanForSpeech, splitForSpeech } from './text';
-import { base64ToBytes, concatWavClips, guessAudioMime, isWav, wavDurationSec } from './audio';
+import { base64ToBytes, concatWavClips, encodeWav, guessAudioMime, isWav, wavDurationSec } from './audio';
+import { ApiClientError } from './errors';
+import { requestScriptDirect } from './llm-direct';
+import { requestSpeechDirect } from './tts-direct';
 
-export class ApiClientError extends Error {
-  status: number;
-  code: string;
+export { ApiClientError };
 
-  constructor(message: string, status: number, code = 'error') {
-    super(message);
-    this.name = 'ApiClientError';
-    this.status = status;
-    this.code = code;
-  }
-}
+/**
+ * AI 呼び出しの優先順位:
+ * 1. ブラウザからプロバイダーへ直接リクエスト（キーはブラウザにのみ存在する）
+ * 2. 直接接続が CORS / ネットワークで失敗したら、自前サーバーの /api/* にフォールバック
+ *
+ * これにより、サーバーがプロバイダーへ到達できない環境（ローカル/preview サンドボックス）でも
+ * ブラウザにインターネット接続があれば動作する。
+ */
 
 async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response;
@@ -60,9 +54,36 @@ export interface GenerateScriptParams {
   length: ScriptLength;
 }
 
-export async function requestScript(params: GenerateScriptParams, signal?: AbortSignal): Promise<{ script: PodcastScript; model: string }> {
-  const payload = await postJson<{ script: PodcastScript; model: string }>('/api/script', params, signal);
-  return { script: payload.script, model: payload.model };
+function looksLikeCorsFailure(error: unknown): boolean {
+  if (error instanceof ApiClientError) return error.code === 'direct_network_error';
+  // ブラウザの fetch は CORS 失敗を TypeError として投げる
+  return error instanceof TypeError;
+}
+
+export async function requestScript(
+  params: GenerateScriptParams,
+  signal?: AbortSignal,
+): Promise<{ script: PodcastScript; model: string }> {
+  let directError: unknown = null;
+  try {
+    const result = await requestScriptDirect({ ...params, signal });
+    return { script: result.script, model: result.model };
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    if (!looksLikeCorsFailure(error)) throw error;
+    directError = error;
+  }
+
+  // フォールバック: サーバー経由
+  try {
+    const payload = await postJson<{ script: PodcastScript; model: string }>('/api/script', params, signal);
+    return { script: payload.script, model: payload.model };
+  } catch (error) {
+    if (error instanceof ApiClientError && error.code === 'network_error' && directError) {
+      throw directError;
+    }
+    throw error;
+  }
 }
 
 export interface GenerateSpeechParams {
@@ -84,20 +105,14 @@ export interface GeneratedAudio {
   durationHint?: number;
 }
 
-/**
- * 台本を読み上げ用のセグメントに分割して /api/speech に送り、
- * 返ってきた音声を（必要ならクライアント側で）1本の音声ファイルにまとめる。
- *
- * サーバーの maxDuration と台本の長さを考慮して、30セグメントごとにバッチ分割する。
- */
-export async function requestSpeech(params: GenerateSpeechParams): Promise<GeneratedAudio> {
-  const segments: { speaker: 'host' | 'expert'; text: string; voice: string }[] = [];
+type Segment = { speaker: 'host' | 'expert'; text: string; voice: string };
 
+function buildSegments(params: GenerateSpeechParams): Segment[] {
+  const segments: Segment[] = [];
   for (const turn of params.turns) {
     const text = cleanForSpeech(turn.text);
     if (!text) continue;
-    const chunks = splitForSpeech(text, 1800);
-    for (const chunk of chunks) {
+    for (const chunk of splitForSpeech(text, 1800)) {
       segments.push({
         speaker: turn.speaker,
         text: chunk,
@@ -105,20 +120,64 @@ export async function requestSpeech(params: GenerateSpeechParams): Promise<Gener
       });
     }
   }
+  return segments;
+}
 
-  if (segments.length === 0) {
-    throw new ApiClientError('読み上げるテキストがありません。', 400, 'empty_script');
+/** Gemini がヘッダなし PCM を返す場合に備え、WAV でなければ 24kHz mono 16bit として包む。 */
+function ensureWav(bytes: Uint8Array, mime: string): { bytes: Uint8Array; mime: string } {
+  if (isWav(bytes)) return { bytes, mime: 'audio/wav' };
+  if (/wav|l16|pcm/i.test(mime)) {
+    return { bytes: encodeWav(bytes, 24000, 1, 16), mime: 'audio/wav' };
+  }
+  return { bytes, mime: mime || guessAudioMime(bytes) };
+}
+
+function assembleAudio(clips: { bytes: Uint8Array; mime: string }[]): GeneratedAudio {
+  if (clips.length === 0) {
+    throw new ApiClientError('音声データを取得できませんでした。', 502, 'empty_audio');
   }
 
+  // すべて WAV なら1本に結合（クリップ間の無音もここで付与）
+  if (clips.every((c) => isWav(c.bytes))) {
+    const merged = concatWavClips(
+      clips.map((c) => c.bytes),
+      0.35,
+    );
+    return { blob: new Blob([merged.slice()], { type: 'audio/wav' }), mime: 'audio/wav' };
+  }
+
+  // MP3 など WAV 以外が混在する場合はバイト連結（同一エンコード前提）で返す
+  const mime = clips[0].mime;
+  const blob = new Blob(
+    clips.map((c) => c.bytes.slice()),
+    { type: mime },
+  );
+  return { blob, mime };
+}
+
+async function requestSpeechDirectAll(segments: Segment[], params: GenerateSpeechParams): Promise<GeneratedAudio> {
+  const result = await requestSpeechDirect({
+    provider: params.provider,
+    apiKey: params.apiKey,
+    model: params.model,
+    baseUrl: params.baseUrl,
+    segments,
+    instructions: params.instructions,
+    signal: params.signal,
+    onProgress: params.onProgress,
+  });
+  const clips = result.clips.map((c) => ensureWav(c.bytes, c.mime));
+  return assembleAudio(clips);
+}
+
+async function requestSpeechViaServer(segments: Segment[], params: GenerateSpeechParams): Promise<GeneratedAudio> {
   const BATCH_SIZE = 10;
   const clips: { bytes: Uint8Array; mime: string }[] = [];
   let done = 0;
 
   for (let offset = 0; offset < segments.length; offset += BATCH_SIZE) {
     const batch = segments.slice(offset, offset + BATCH_SIZE);
-    const payload = await postJson<
-      SpeechResponse & { merged?: boolean; audioBase64?: string; mime?: string }
-    >(
+    const payload = await postJson<SpeechResponse & { merged?: boolean; audioBase64?: string; mime?: string }>(
       '/api/speech',
       {
         segments: batch,
@@ -147,26 +206,36 @@ export async function requestSpeech(params: GenerateSpeechParams): Promise<Gener
     params.onProgress?.(Math.min(done, segments.length), segments.length);
   }
 
-  if (clips.length === 0) {
-    throw new ApiClientError('音声データを取得できませんでした。', 502, 'empty_audio');
+  return assembleAudio(clips);
+}
+
+/**
+ * 台本を読み上げ用セグメントに分割して音声合成し、1本の音声ファイルにまとめる。
+ * まずブラウザから直接プロバイダーを呼び、CORS/ネットワークで失敗したらサーバー経由に切り替える。
+ */
+export async function requestSpeech(params: GenerateSpeechParams): Promise<GeneratedAudio> {
+  const segments = buildSegments(params);
+  if (segments.length === 0) {
+    throw new ApiClientError('読み上げるテキストがありません。', 400, 'empty_script');
   }
 
-  // すべて WAV なら1本に結合（バッチ間の無音もここで付与）
-  if (clips.every((c) => isWav(c.bytes))) {
-    const merged = concatWavClips(
-      clips.map((c) => c.bytes),
-      0.35,
-    );
-    return { blob: new Blob([merged.slice()], { type: 'audio/wav' }), mime: 'audio/wav' };
+  let directError: unknown = null;
+  try {
+    return await requestSpeechDirectAll(segments, params);
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    if (!looksLikeCorsFailure(error)) throw error;
+    directError = error;
   }
 
-  // MP3 など WAV 以外が混在する場合はバイト連結（同一エンコード前提）で返す
-  const mime = clips[0].mime;
-  const blob = new Blob(
-    clips.map((c) => c.bytes.slice()),
-    { type: mime },
-  );
-  return { blob, mime };
+  try {
+    return await requestSpeechViaServer(segments, params);
+  } catch (error) {
+    if (error instanceof ApiClientError && error.code === 'network_error' && directError) {
+      throw directError;
+    }
+    throw error;
+  }
 }
 
 /** WAV バイナリから再生時間（秒）を計算する。 */

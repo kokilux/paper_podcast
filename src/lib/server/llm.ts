@@ -1,5 +1,5 @@
 import type { LlmProvider, PaperMeta, ScriptLength, ScriptStyle } from '../types';
-import { buildSystemPrompt, buildUserPrompt } from './prompts';
+import { buildSystemPrompt, buildUserPrompt } from '../shared/prompts';
 
 export interface LlmCallInput {
   provider: LlmProvider;
