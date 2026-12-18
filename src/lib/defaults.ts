@@ -89,6 +89,9 @@ export const PROVIDER_PRESETS: Record<LlmProvider, ProviderPreset> = {
   },
 };
 
+/** Gemini の無料枠が枯渇/混雑したときの緊急フォールバック先（無料枠が大きい Flash-Lite）。 */
+export const GEMINI_FALLBACK_LLM_MODEL = 'gemini-3.5-flash-lite';
+
 export const DEFAULT_SETTINGS: AppSettings = {
   mode: 'auto',
   provider: 'gemini',

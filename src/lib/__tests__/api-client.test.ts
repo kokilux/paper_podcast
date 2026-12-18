@@ -387,3 +387,72 @@ describe('requestScript streaming & resilience', () => {
     expect(result.script.turns).toHaveLength(2);
   });
 });
+
+describe('requestScript retries & fallback', () => {
+  it('retries with a shortened prompt then a fallback Gemini model after timeouts', async () => {
+    const calls: Call[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        calls.push(recordCall(url, init));
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        });
+      }),
+    );
+
+    const notices: string[] = [];
+    await expect(
+      requestScript({ ...baseScriptParams, text: 'あ'.repeat(12000) }, undefined, {
+        idleTimeoutMs: 40,
+        onNotice: (m) => notices.push(m),
+      }),
+    ).rejects.toMatchObject({ code: 'timeout' });
+
+    expect(calls).toHaveLength(3);
+    // 1回目: 元のモデル・元のテキスト長
+    expect(calls[0].body.model).toBe('gemini-4-hydrogen');
+    // 2回目: 同じモデル・短縮テキスト
+    expect(calls[1].body.model).toBe('gemini-4-hydrogen');
+    // 2回目はユーザー文（論文抜粋）が短縮されている
+    const userLen = (call: Call) => String(call.body.messages[1].content).length;
+    expect(userLen(calls[1])).toBeLessThan(userLen(calls[0]));
+    // 3回目: フォールバックモデル
+    expect(calls[2].body.model).toBe('gemini-3.5-flash-lite');
+    expect(notices.some((m) => m.includes('短く'))).toBe(true);
+    expect(notices.some((m) => m.includes('gemini-3.5-flash-lite'))).toBe(true);
+  }, 10_000);
+
+  it('falls back to the secondary model when the primary returns 503', async () => {
+    const calls: Call[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        calls.push(recordCall(url, init));
+        if (calls.length === 1) {
+          return new Response(JSON.stringify({ error: { message: 'The model is overloaded. Please try again later.' } }), {
+            status: 503,
+          });
+        }
+        return chatCompletionResponse();
+      }),
+    );
+
+    const result = await requestScript(baseScriptParams);
+    expect(result.model).toBe('gemini-4-hydrogen');
+    // 1回目 503 → 2回目（短縮テキスト）で成功
+    expect(calls).toHaveLength(2);
+    expect(calls[1].body.model).toBe('gemini-4-hydrogen');
+  });
+
+  it('does not retry auth errors or retry on non-gemini providers', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { message: 'invalid key' } }), { status: 401 })),
+    );
+    await expect(requestScript(baseScriptParams)).rejects.toMatchObject({ code: 'auth_error' });
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { message: 'overloaded' } }), { status: 503 })));
+    await expect(requestScript({ ...baseScriptParams, provider: 'openai' })).rejects.toBeInstanceOf(ApiClientError);
+  });
+});
