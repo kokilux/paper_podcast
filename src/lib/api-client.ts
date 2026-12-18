@@ -177,6 +177,8 @@ export interface GenerateSpeechParams {
   instructions?: string;
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
+  /** 進捗メッセージの通知（「1回のリクエストでまとめて生成」等） */
+  onMessage?: (message: string) => void;
 }
 
 export interface GeneratedAudio {
@@ -235,7 +237,48 @@ function assembleAudio(clips: { bytes: Uint8Array; mime: string }[]): GeneratedA
   return { blob, mime };
 }
 
+/** Gemini TTS は1リクエストの上限が厳しい（無料枠: 1日10回程度）ため、会話をまとめて1回で合成する。 */
+const GEMINI_BATCH_CHARS = 2400;
+
+function buildGeminiBatches(segments: Segment[]): { lines: { speaker: 'host' | 'expert'; text: string }[] }[] {
+  const batches: { lines: { speaker: 'host' | 'expert'; text: string }[] }[] = [];
+  let current: { speaker: 'host' | 'expert'; text: string }[] = [];
+  let chars = 0;
+  for (const seg of segments) {
+    if (current.length > 0 && chars + seg.text.length > GEMINI_BATCH_CHARS) {
+      batches.push({ lines: current });
+      current = [];
+      chars = 0;
+    }
+    current.push({ speaker: seg.speaker, text: seg.text });
+    chars += seg.text.length;
+  }
+  if (current.length > 0) batches.push({ lines: current });
+  return batches;
+}
+
 async function requestSpeechDirectAll(segments: Segment[], params: GenerateSpeechParams): Promise<GeneratedAudio> {
+  if (params.provider === 'gemini') {
+    const batches = buildGeminiBatches(segments);
+    const result = await requestSpeechDirect({
+      provider: 'gemini',
+      apiKey: params.apiKey,
+      model: params.model,
+      baseUrl: params.baseUrl,
+      batches,
+      speakers: [
+        { speaker: 'host', voice: params.voiceHost },
+        { speaker: 'expert', voice: params.voiceExpert },
+      ],
+      instructions: params.instructions,
+      signal: params.signal,
+      onProgress: params.onProgress,
+      onMessage: params.onMessage,
+    });
+    const clips = result.clips.map((c) => ensureWav(c.bytes, c.mime));
+    return assembleAudio(clips);
+  }
+
   const result = await requestSpeechDirect({
     provider: params.provider,
     apiKey: params.apiKey,
@@ -245,6 +288,7 @@ async function requestSpeechDirectAll(segments: Segment[], params: GenerateSpeec
     instructions: params.instructions,
     signal: params.signal,
     onProgress: params.onProgress,
+    onMessage: params.onMessage,
   });
   const clips = result.clips.map((c) => ensureWav(c.bytes, c.mime));
   return assembleAudio(clips);

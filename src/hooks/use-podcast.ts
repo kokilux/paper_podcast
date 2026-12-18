@@ -269,30 +269,43 @@ export function usePodcast(): UsePodcast {
           setProgress({ stage: 'speech', message: '音声ファイルは生成せず、端末の読み上げで再生します。', ratio: 0.8 });
         } else {
           setProgress({ stage: 'speech', message: '日本語の音声を合成しています…', ratio: 0.5 });
-          const generated = await requestSpeech({
-            turns: script.turns,
-            provider: ttsProvider,
-            apiKey: ttsKey,
-            model: current.ttsModel || preset.ttsModel,
-            baseUrl: ttsBaseUrl,
-            voiceHost: current.voiceHost,
-            voiceExpert: current.voiceExpert,
-            instructions: current.instructions,
-            signal: controller.signal,
-            onProgress: (done, total) => {
-              setProgress({
-                stage: 'speech',
-                message: `日本語の音声を合成しています…（${done}/${total}）`,
-                ratio: 0.5 + 0.4 * (total > 0 ? done / total : 0),
-              });
-            },
-          });
-          audioBlob = generated.blob;
-          audioMime = generated.mime;
-          voices = { host: current.voiceHost, expert: current.voiceExpert };
-          if (generated.mime === 'audio/wav') {
-            const bytes = new Uint8Array(await generated.blob.arrayBuffer());
-            durationSec = durationOfWav(bytes);
+          try {
+            const generated = await requestSpeech({
+              turns: script.turns,
+              provider: ttsProvider,
+              apiKey: ttsKey,
+              model: current.ttsModel || preset.ttsModel,
+              baseUrl: ttsBaseUrl,
+              voiceHost: current.voiceHost,
+              voiceExpert: current.voiceExpert,
+              instructions: current.instructions,
+              signal: controller.signal,
+              onProgress: (done, total) => {
+                setProgress({
+                  stage: 'speech',
+                  message: `日本語の音声を合成しています…（${done}/${total}）`,
+                  ratio: 0.5 + 0.4 * (total > 0 ? done / total : 0),
+                });
+              },
+              onMessage: (message) => {
+                setProgress({ stage: 'speech', message, ratio: 0.5 });
+              },
+            });
+            audioBlob = generated.blob;
+            audioMime = generated.mime;
+            voices = { host: current.voiceHost, expert: current.voiceExpert };
+            if (generated.mime === 'audio/wav') {
+              const bytes = new Uint8Array(await generated.blob.arrayBuffer());
+              durationSec = durationOfWav(bytes);
+            }
+          } catch (ttsError) {
+            if (ttsError instanceof DOMException && ttsError.name === 'AbortError') throw ttsError;
+            // 音声合成が上限・エラーで失敗しても、台本は完成しているのでブラウザ読み上げで再生できるようにする
+            const detail = ttsError instanceof Error ? ttsError.message : '音声合成に失敗しました。';
+            setError(`音声ファイルの合成に失敗したため、台本を端末の読み上げで再生します。（${detail}）`);
+            audioBlob = undefined;
+            audioMime = undefined;
+            voices = undefined;
           }
         }
 
