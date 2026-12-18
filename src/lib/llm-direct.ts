@@ -29,7 +29,7 @@ export interface DirectScriptParams {
   signal?: AbortSignal;
   /** ストリーミング受信した文字数（進捗表示用） */
   onDelta?: (chars: number) => void;
-  /** 応答がこれだけ無ければ打ち切る（既定 75 秒）。 */
+  /** 応答がこれだけ無ければ打ち切る（既定 45 秒）。 */
   idleTimeoutMs?: number;
 }
 
@@ -84,7 +84,18 @@ function mapProviderHttpError(status: number, detail: string): ApiClientError {
     return new ApiClientError(`APIキーが拒否されました（認証エラー）。キーを確認してください。 ${trimmed}`.trim(), 401, 'auth_error');
   }
   if (status === 429) {
-    return new ApiClientError('APIの利用上限に達しました。しばらく待つか、プランを確認してください。', 429, 'rate_limited');
+    return new ApiClientError(
+      `APIの無料枠の上限（回数/分）に達しました。少し待つか、別のモデルへ切り替えてください。 ${trimmed}`.trim(),
+      429,
+      'rate_limited',
+    );
+  }
+  if (status === 503 || status === 502 || status === 500) {
+    return new ApiClientError(
+      `AIプロバイダーが混雑しています（HTTP ${status}）。少し待って再試行してください。 ${trimmed}`.trim(),
+      503,
+      'provider_unavailable',
+    );
   }
   if (status === 404) {
     return new ApiClientError(`モデルまたはエンドポイントが見つかりません。モデル名を確認してください。 ${trimmed}`.trim(), 404, 'not_found');
@@ -95,7 +106,7 @@ function mapProviderHttpError(status: number, detail: string): ApiClientError {
   return new ApiClientError(`台本生成APIでエラーが発生しました（HTTP ${status}）。 ${trimmed}`.trim(), 502, 'provider_error');
 }
 
-const DEFAULT_IDLE_TIMEOUT_MS = 75_000;
+const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
 
 /**
  * OpenAI 互換の SSE ストリーム（data: {...}\n\n）を読み、delta.content を連結して返す。
@@ -227,7 +238,7 @@ export async function requestScriptDirect(params: DirectScriptParams): Promise<D
 
   const timeoutError = () =>
     new ApiClientError(
-      `台本生成APIから${Math.round(idleTimeoutMs / 1000)}秒間応答がありませんでした。APIの混雑やネットワークの状態を確認して、もう一度お試しください。`,
+      `台本生成APIから${Math.round(idleTimeoutMs / 1000)}秒間応答がありませんでした。無料枠の混雑・回数制限、またはネットワークの影響が考えられます。少し待って再試行するか、設定でモデルを変えてみてください。`,
       504,
       'timeout',
     );

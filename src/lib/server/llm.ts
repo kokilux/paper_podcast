@@ -79,7 +79,7 @@ export async function callChatCompletion(input: LlmCallInput): Promise<LlmCallRe
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(120_000),
+      signal: AbortSignal.timeout(60_000),
     });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

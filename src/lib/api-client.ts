@@ -5,6 +5,7 @@ import { cleanForSpeech, splitForSpeech } from './text';
 import { base64ToBytes, concatWavClips, encodeWav, guessAudioMime, isWav, wavDurationSec } from './audio';
 import { ApiClientError } from './errors';
 import { IS_STATIC_EXPORT } from './base-path';
+import { GEMINI_FALLBACK_LLM_MODEL } from './defaults';
 import { requestScriptDirect } from './llm-direct';
 import { requestSpeechDirect } from './tts-direct';
 
@@ -58,8 +59,23 @@ export interface GenerateScriptParams {
 export interface ScriptStreamOptions {
   /** ストリーミングで受信した累積文字数（進捗表示用） */
   onDelta?: (chars: number) => void;
-  /** 応答がこれだけ無ければ打ち切る（ミリ秒）。既定 75000 */
+  /** 応答がこれだけ無ければ打ち切る（ミリ秒）。既定 45000 */
   idleTimeoutMs?: number;
+  /** リトライ・フォールバックの経過を通知（進捗表示用） */
+  onNotice?: (message: string) => void;
+}
+
+/** 混雑・一時エラー・タイムアウト・レート制限は再試行で回復しうる。 */
+function isRetryableProviderError(error: unknown): boolean {
+  if (!(error instanceof ApiClientError)) return false;
+  return ['timeout', 'provider_unavailable', 'rate_limited'].includes(error.code);
+}
+
+/** Gemini 既定モデルが混雑/上限のときに試す代替モデル。 */
+function fallbackModelsFor(params: GenerateScriptParams): string[] {
+  if (params.provider !== 'gemini') return [];
+  if (params.baseUrl?.trim()) return []; // カスタムURLはモデル名の互換性が不明なため触らない
+  return GEMINI_FALLBACK_LLM_MODEL && GEMINI_FALLBACK_LLM_MODEL !== params.model ? [GEMINI_FALLBACK_LLM_MODEL] : [];
 }
 
 function looksLikeCorsFailure(error: unknown): boolean {
@@ -74,18 +90,63 @@ export async function requestScript(
   options: ScriptStreamOptions = {},
 ): Promise<{ script: PodcastScript; model: string }> {
   let directError: unknown = null;
-  try {
+  let firstError: unknown = null;
+
+  // 1回目: そのまま生成。混雑・タイムアウト等なら短縮プロンプトで再試行し、
+  // さらに Gemini 既定モデルなら代替モデル（無料枠が大きい Flash-Lite）も試す。
+  const attempt = async (
+    model: string,
+    text: string,
+    notice?: string,
+  ): Promise<{ script: PodcastScript; model: string }> => {
+    if (notice) options.onNotice?.(notice);
     const result = await requestScriptDirect({
       ...params,
+      model,
+      text,
       signal,
       onDelta: options.onDelta,
       idleTimeoutMs: options.idleTimeoutMs,
     });
     return { script: result.script, model: result.model };
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error;
-    if (!looksLikeCorsFailure(error)) throw error;
-    directError = error;
+  };
+
+  const maxChars = params.length === 'deep' ? 14000 : params.length === 'standard' ? 10000 : 7000;
+  const shortenedText = params.text.length > maxChars ? params.text.slice(0, maxChars) : params.text;
+
+  const plan: { model: string; text: string; notice?: string }[] = [
+    { model: params.model, text: params.text },
+    {
+      model: params.model,
+      text: shortenedText,
+      notice: 'AIの応答が遅いため、論文の抜粋を短くして再試行しています…',
+    },
+    ...fallbackModelsFor(params).map((model) => ({
+      model,
+      text: shortenedText,
+      notice: `別のモデル（${model}）で再試行しています…`,
+    })),
+  ];
+
+  for (let i = 0; i < plan.length; i++) {
+    const step = plan[i];
+    try {
+      return await attempt(step.model, step.text, step.notice);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error;
+      if (i === 0) firstError = error;
+      if (!isRetryableProviderError(error) && !looksLikeCorsFailure(error)) throw error;
+      if (looksLikeCorsFailure(error)) {
+        directError = error;
+        break; // サーバー経由へフォールバック（静的版なら下でそのまま投げる）
+      }
+      // 次のステップへ（最後のステップならループを抜けてエラー処理へ）
+      if (i === plan.length - 1) throw error;
+    }
+  }
+  if (!directError && firstError) {
+    // ループを抜けたが直接エラーが無い場合（通常起きない）
+    throw firstError;
   }
 
   // 静的エクスポート（GitHub Pages）にはサーバーAPIが無いので直接呼び出しのみ

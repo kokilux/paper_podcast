@@ -24,7 +24,7 @@ export function GenerationProgressView({ progress, busy }: GenerationProgressPro
   const elapsedLabel = elapsed >= 60 ? `${Math.floor(elapsed / 60)}分${String(elapsed % 60).padStart(2, '0')}秒` : `${elapsed}秒`;
   const slowHint =
     busy && progress.stage === 'script' && !progress.streamChars && elapsed >= 20
-      ? 'AIの応答を待っています。75秒間応答が無い場合は自動的に打ち切ります。'
+      ? 'AIの応答を待っています。45秒間応答が無い場合は自動的に打ち切り、再試行します。'
       : busy && progress.stage === 'script' && progress.streamChars && elapsed >= 45
         ? '生成が長引いています。受信中の文字数が増えていれば進行中です。'
         : null;

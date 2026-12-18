@@ -223,6 +223,9 @@ export function usePodcast(): UsePodcast {
                     ratio: Math.min(0.45, 0.15 + (chars / 8000) * 0.3),
                   });
                 },
+                onNotice: (message) => {
+                  setProgress({ stage: 'script', message, ratio: 0.2 });
+                },
               },
             );
             script = result.script;
