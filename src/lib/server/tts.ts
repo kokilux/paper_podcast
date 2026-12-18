@@ -94,7 +94,7 @@ async function synthesizeGemini(segment: SpeechSegment, input: SpeechCallInput):
       responseModalities: ['AUDIO'],
       responseFormat: { audio: { mimeType: 'AUDIO_WAV', sampleRate: 24000 } },
       speechConfig: {
-        voiceConfig: { voice: segment.voice || 'Kore' },
+        voiceConfig: { prebuiltVoiceConfig: { voiceName: segment.voice || 'Kore' } },
         languageCode: 'ja-JP',
       },
     },
@@ -213,7 +213,11 @@ function mapTtsError(status: number, detail: string): ProviderError {
     return new ProviderError(`音声合成のAPIキーが拒否されました。キーを確認してください。 ${trimmed}`.trim(), 401, 'auth_error');
   }
   if (status === 429) {
-    return new ProviderError('音声合成APIの利用上限に達しました。しばらく待つか、プランを確認してください。', 429, 'rate_limited');
+    return new ProviderError(
+      '音声合成APIの利用上限に達しました（Gemini TTS の無料枠は1日10回・毎分3回程度）。日次上限は太平洋時間の0時にリセットされます。',
+      429,
+      'rate_limited',
+    );
   }
   if (status === 404) {
     return new ProviderError(`音声合成のモデルまたはエンドポイントが見つかりません。 ${trimmed}`.trim(), 404, 'not_found');

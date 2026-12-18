@@ -14,10 +14,16 @@ export interface DirectTtsParams {
   apiKey: string;
   model: string;
   baseUrl?: string;
-  segments: SpeechSegment[];
+  segments?: SpeechSegment[];
+  /** Gemini マルチスピーカー用のバッチ（1回のリクエストで複数話者を合成）。 */
+  batches?: DirectTtsBatch[];
+  /** マルチスピーカーの声設定（speaker ごとの voice 名）。 */
+  speakers?: { speaker: SpeechSegment['speaker']; voice: string }[];
   instructions?: string;
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
+  /** 進捗メッセージの通知（1回のリクエストでまとめて合成する場合など） */
+  onMessage?: (message: string) => void;
 }
 
 export interface DirectTtsClip {
@@ -25,6 +31,12 @@ export interface DirectTtsClip {
   text: string;
   bytes: Uint8Array;
   mime: string;
+}
+
+/** 1回のリクエストでまとめて合成する単位（Gemini のリクエスト数節約のため）。 */
+export interface DirectTtsBatch {
+  /** このバッチに含まれる発話（話者が混在してよい） */
+  lines: { speaker: SpeechSegment['speaker']; text: string }[];
 }
 
 /** TTS エンドポイントを組み立てる（Gemini は :generateContent、OpenAI は /audio/speech）。 */
@@ -41,6 +53,8 @@ export function ttsEndpointFor(provider: DirectTtsProvider, model: string, baseU
 const CONCURRENCY = 3;
 
 const TTS_TIMEOUT_MS = 90_000;
+/** 1リクエストで長文をまとめて合成する場合のタイムアウト。 */
+const GEMINI_BATCH_TIMEOUT_MS = 108_000;
 
 /** ユーザー中断 (signal) と1リクエストのタイムアウトを合成した AbortSignal を作る。 */
 function withTimeout(parent: AbortSignal | undefined, ms: number): { signal: AbortSignal; didTimeout: () => boolean; cleanup: () => void } {
@@ -67,7 +81,10 @@ function withTimeout(parent: AbortSignal | undefined, ms: number): { signal: Abo
 
 
 export async function requestSpeechDirect(params: DirectTtsParams): Promise<{ clips: DirectTtsClip[]; model: string }> {
-  if (params.segments.length === 0) {
+  if (params.batches?.length) {
+    return synthesizeGeminiBatches(params, params.batches);
+  }
+  if (!params.segments?.length) {
     throw new ApiClientError('読み上げるセグメントがありません。', 400, 'empty_segments');
   }
 
@@ -78,21 +95,148 @@ export async function requestSpeechDirect(params: DirectTtsParams): Promise<{ cl
   async function worker(): Promise<void> {
     while (true) {
       const index = cursor++;
-      if (index >= params.segments.length) return;
-      const segment = params.segments[index];
+      if (index >= params.segments!.length) return;
+      const segment = params.segments![index];
       const audio =
         params.provider === 'gemini'
           ? await synthesizeGeminiDirect(segment, params)
           : await synthesizeOpenAiDirect(segment, params);
       clips[index] = { speaker: segment.speaker, text: segment.text, bytes: audio.bytes, mime: audio.mime };
       done++;
-      params.onProgress?.(done, params.segments.length);
+      params.onProgress?.(done, params.segments!.length);
     }
   }
 
   const workers = Array.from({ length: Math.min(CONCURRENCY, params.segments.length) }, () => worker());
   await Promise.all(workers);
   return { clips, model: params.model };
+}
+
+/**
+ * Gemini マルチスピーカーTTS でバッチごとに1回のリクエストで合成する。
+ * 無料枠は1日10リクエスト程度なので、発話ごとではなくバッチ単位（1リクエスト）にまとめる。
+ */
+async function synthesizeGeminiBatches(
+  params: DirectTtsParams,
+  batches: DirectTtsBatch[],
+): Promise<{ clips: DirectTtsClip[]; model: string }> {
+  const clips: DirectTtsClip[] = [];
+  for (let i = 0; i < batches.length; i++) {
+    const batch = batches[i];
+    params.onMessage?.(
+      batches.length > 1
+        ? `音声を合成しています…（${i + 1}/${batches.length}）`
+        : '音声を合成しています…（1回のリクエストでまとめて生成）',
+    );
+    const audio = await synthesizeGeminiBatch(batch, params);
+    clips.push({
+      speaker: batch.lines[0]?.speaker ?? 'host',
+      text: batch.lines.map((l) => l.text).join('\n'),
+      bytes: audio.bytes,
+      mime: audio.mime,
+    });
+    params.onProgress?.(i + 1, batches.length);
+  }
+  return { clips, model: params.model };
+}
+
+async function synthesizeGeminiBatch(batch: DirectTtsBatch, params: DirectTtsParams): Promise<ClipAudio> {
+  const endpoint = ttsEndpointFor('gemini', params.model, params.baseUrl);
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (params.apiKey.trim()) headers['x-goog-api-key'] = params.apiKey.trim();
+
+  const speakers = params.speakers ?? [];
+  const lines = batch.lines.filter((l) => l.text.trim());
+  const distinct = Array.from(new Set(lines.map((l) => l.speaker)));
+  const isDialogue = distinct.length >= 2 && speakers.length >= 2;
+
+  const speakerName = (speaker: SpeechSegment['speaker']) => (speaker === 'host' ? 'Host' : 'Expert');
+
+  const parts = lines.map((line) => {
+    const part: Record<string, unknown> = { text: line.text.trim() };
+    if (isDialogue) {
+      part.speech_metadata = {
+        speaker: speakerName(line.speaker),
+        ...(params.instructions?.trim() ? { style: params.instructions.trim() } : {}),
+      };
+    } else if (params.instructions?.trim()) {
+      part.speech_metadata = { style: params.instructions.trim() };
+    }
+    return part;
+  });
+
+  let speechConfig: Record<string, unknown>;
+  if (isDialogue) {
+    // マルチスピーカーは話者2人固定（API仕様）。
+    speechConfig = {
+      multiSpeakerVoiceConfig: {
+        speakerVoiceConfigs: speakers.slice(0, 2).map((sp) => ({
+          speaker: speakerName(sp.speaker),
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: sp.voice } },
+        })),
+      },
+      languageCode: 'ja-JP',
+    };
+  } else {
+    const single = distinct[0] ?? 'host';
+    const singleVoice = speakers.find((sp) => sp.speaker === single)?.voice || speakers[0]?.voice || 'Kore';
+    speechConfig = {
+      voiceConfig: { prebuiltVoiceConfig: { voiceName: singleVoice } },
+      languageCode: 'ja-JP',
+    };
+  }
+
+  const body = {
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      responseFormat: { audio: { mimeType: 'AUDIO_WAV', sampleRate: 24000 } },
+      speechConfig,
+    },
+  };
+
+  const guard = withTimeout(params.signal, GEMINI_BATCH_TIMEOUT_MS);
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: guard.signal,
+    });
+  } catch (error) {
+    guard.cleanup();
+    if (guard.didTimeout()) {
+      throw new ApiClientError('音声合成APIから応答がありませんでした（タイムアウト）。', 504, 'timeout');
+    }
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    throw new ApiClientError('ブラウザから音声合成APIに接続できませんでした（ネットワークまたはCORSの制限）。', 0, 'direct_network_error');
+  }
+  const rawText = await response.text().catch(() => '');
+  guard.cleanup();
+  let payload: any = null;
+  try {
+    payload = JSON.parse(rawText);
+  } catch {
+    // 非JSON
+  }
+
+  if (!response.ok) {
+    throw mapTtsHttpError(response.status, payload?.error?.message ?? rawText.slice(0, 300));
+  }
+
+  const inline = payload?.candidates?.[0]?.content?.parts?.find((p: any) => p?.inlineData?.data)?.inlineData;
+  if (!inline?.data) {
+    const blockReason = payload?.promptFeedback?.blockReason;
+    throw new ApiClientError(
+      blockReason
+        ? `音声合成がブロックされました（${blockReason}）。`
+        : 'Gemini の音声合成から音声データが返りませんでした。モデル名がTTS対応かを確認してください。',
+      502,
+      'empty_audio',
+    );
+  }
+  return { bytes: b64ToBytes(inline.data), mime: 'audio/wav' };
 }
 
 interface ClipAudio {
@@ -113,7 +257,12 @@ function mapTtsHttpError(status: number, detail: string): ApiClientError {
     return new ApiClientError(`音声合成のAPIキーが拒否されました。キーを確認してください。 ${trimmed}`.trim(), 401, 'auth_error');
   }
   if (status === 429) {
-    return new ApiClientError('音声合成APIの利用上限に達しました。しばらく待つか、プランを確認してください。', 429, 'rate_limited');
+    const quotaInfo = /rpd|per\s*day|daily|requests per day/i.test(trimmed) ? '日次上限に達しています。' : '';
+    return new ApiClientError(
+      `音声合成APIの利用上限に達しました（${quotaInfo}Gemini TTS の無料枠は1日10回・毎分3回程度です）。日次上限は太平洋時間の0時にリセットされます。それまでの間は、設定でTTSのモデルを変えるか、簡易モード/ブラウザ読み上げをご利用ください。`,
+      429,
+      'rate_limited',
+    );
   }
   if (status === 404) {
     return new ApiClientError(`音声合成のモデルまたはエンドポイントが見つかりません。 ${trimmed}`.trim(), 404, 'not_found');
@@ -138,7 +287,7 @@ async function synthesizeGeminiDirect(segment: SpeechSegment, params: DirectTtsP
       responseModalities: ['AUDIO'],
       responseFormat: { audio: { mimeType: 'AUDIO_WAV', sampleRate: 24000 } },
       speechConfig: {
-        voiceConfig: { voice: segment.voice || 'Kore' },
+        voiceConfig: { prebuiltVoiceConfig: { voiceName: segment.voice || 'Kore' } },
         languageCode: 'ja-JP',
       },
     },

@@ -26,7 +26,7 @@ export const PROVIDER_PRESETS: Record<LlmProvider, ProviderPreset> = {
   gemini: {
     id: 'gemini',
     label: 'Google Gemini',
-    description: '1つのAPIキーで台本生成と日本語音声合成の両方ができます。無料枠あり。',
+    description: '1つのAPIキーで台本生成と日本語音声合成の両方ができます。無料枠は台本生成が1日20回、音声合成が1日10回程度です。',
     llmModel: 'gemini-4-hydrogen',
     llmBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
     ttsProvider: 'gemini',

@@ -121,7 +121,7 @@ describe('synthesizeSpeech', () => {
     expect(init.headers['x-goog-api-key']).toBe('k');
     const body = JSON.parse(init.body);
     expect(body.generationConfig.responseModalities).toEqual(['AUDIO']);
-    expect(body.generationConfig.speechConfig.voiceConfig.voice).toBe('Kore');
+    expect(body.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName).toBe('Kore');
     expect(body.contents[0].parts[0].speech_metadata).toEqual({ style: '落ち着いて' });
   });
 

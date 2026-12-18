@@ -196,23 +196,30 @@ describe('requestSpeech (browser-direct)', () => {
       onProgress: (done, total) => progress.push([done, total]),
     });
 
-    expect(calls).toHaveLength(2);
+    // 無料枠のリクエスト数節約のため、会話全体を1回のリクエストで合成する
+    expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(
       'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent',
     );
     expect(calls[0].headers['x-goog-api-key']).toBe('test-key-123');
     expect(calls[0].url).not.toContain('key=');
     expect(calls[0].body.generationConfig.responseModalities).toEqual(['AUDIO']);
-    expect(calls[0].body.generationConfig.speechConfig.voiceConfig.voice).toBe('Kore');
-    expect(calls[1].body.generationConfig.speechConfig.voiceConfig.voice).toBe('Puck');
-    expect(calls[0].body.contents[0].parts[0].speech_metadata.style).toBe('落ち着いた解説');
+    // 話者が混在するのでマルチスピーカー設定（2人固定）
+    const multi = calls[0].body.generationConfig.speechConfig.multiSpeakerVoiceConfig.speakerVoiceConfigs;
+    expect(multi.map((m: any) => m.speaker)).toEqual(['Host', 'Expert']);
+    expect(multi.map((m: any) => m.voiceConfig.prebuiltVoiceConfig.voiceName)).toEqual(['Kore', 'Puck']);
+    // 発話ごとに speaker が指定される
+    const parts = calls[0].body.contents[0].parts;
+    expect(parts).toHaveLength(2);
+    expect(parts[0].speech_metadata).toMatchObject({ speaker: 'Host', style: '落ち着いた解説' });
+    expect(parts[1].speech_metadata).toMatchObject({ speaker: 'Expert' });
+    expect(parts[0].text).toBe('こんにちは');
 
     expect(result.mime).toBe('audio/wav');
     const info = parseWav(new Uint8Array(await result.blob.arrayBuffer()));
     expect(info).not.toBeNull();
-    // 0.2s + 0.35s無音 + 0.2s = 0.75s
-    expect(info!.durationSec).toBeGreaterThan(0.7);
-    expect(progress.at(-1)).toEqual([2, 2]);
+    expect(info!.durationSec).toBeCloseTo(0.2, 2);
+    expect(progress.at(-1)).toEqual([1, 1]);
   });
 
   it('calls OpenAI /audio/speech directly and wraps raw PCM as WAV', async () => {
